@@ -13,10 +13,8 @@ venv/
 dist/
 build/
 
-# Gradio & ADK runtime artifacts
-.gradio/
+# ADK runtime artifacts
 .adk/
-flagged/
 
 # OS / IDE
 .DS_Store

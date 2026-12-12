@@ -1,23 +1,35 @@
-"""Render-ready Gradio web application for the Google ADK Digital Twin agent."""
+"""Render-ready FastAPI web application for the Google ADK Digital Twin agent."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import threading
 import uuid
+import webbrowser
 from collections import OrderedDict
-from typing import Any
+from pathlib import Path
 
-import gradio as gr
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types as genai_types
+from pydantic import BaseModel, Field
 
 from digital_twin import WELCOME_MESSAGE, root_agent
 
+logger = logging.getLogger(__name__)
+
 APP_NAME = "digital_twin"
+APP_TITLE = "Digital Twin — Grégoire Bärtschi"
+APP_DESCRIPTION = "Ask me about my career, background, skills, and achievements."
 DEFAULT_LOCAL_PORT = 7860
-MAX_TRACKED_SESSIONS = 1000
+MAX_TRACKED_SESSIONS = 100
+MAX_MESSAGE_LENGTH = 4000
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def is_render_environment() -> bool:
@@ -25,110 +37,157 @@ def is_render_environment() -> bool:
     return os.getenv("RENDER", "").lower() == "true"
 
 
-class DigitalTwinChatApp:
-    """Bridges Gradio's ChatInterface with the Google ADK Runner with per-visitor sessions."""
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=MAX_MESSAGE_LENGTH)
+    session_id: str | None = None
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    session_id: str
+
+
+class ResetSessionRequest(BaseModel):
+    session_id: str | None = None
+
+
+class ResetSessionResponse(BaseModel):
+    session_id: str
+    welcome_message: str
+
+
+class DigitalTwinChatService:
+    """Manages per-visitor Google ADK sessions with bounded in-memory cleanup."""
 
     def __init__(self) -> None:
+        self.session_service = InMemorySessionService()
         self.runner = Runner(
             agent=root_agent,
             app_name=APP_NAME,
-            session_service=InMemorySessionService(),
+            session_service=self.session_service,
             auto_create_session=True,
         )
-        self._sessions: OrderedDict[str, str] = OrderedDict()
+        # Maps session_id -> asyncio.Lock (in LRU order)
+        self._sessions: OrderedDict[str, asyncio.Lock] = OrderedDict()
 
-    @staticmethod
-    def _extract_text(message: Any) -> str:
-        if isinstance(message, str):
-            return message
-        if isinstance(message, dict) and "text" in message:
-            return str(message["text"])
-        if isinstance(message, list):
-            parts = [
-                str(item.get("text", ""))
-                for item in message
-                if isinstance(item, dict) and item.get("type") == "text"
-            ]
-            return "\n".join(part for part in parts if part)
-        return str(message)
+    async def _delete_adk_session(self, session_id: str) -> None:
+        try:
+            await self.session_service.delete_session(
+                app_name=APP_NAME,
+                user_id=session_id,
+                session_id=session_id,
+            )
+        except Exception:
+            logger.debug("Ignoring error while deleting session %s", session_id, exc_info=True)
 
-    @staticmethod
-    def _initial_messages() -> list[dict[str, str]]:
-        return [{"role": "assistant", "content": WELCOME_MESSAGE}]
+    async def _get_session(self, requested_session_id: str | None) -> tuple[str, asyncio.Lock]:
+        session_id = (requested_session_id or "").strip()
+        if not session_id or session_id not in self._sessions:
+            session_id = str(uuid.uuid4())
+            self._sessions[session_id] = asyncio.Lock()
+        self._sessions.move_to_end(session_id)
 
-    def _get_or_reset_session(self, visitor_key: str, *, reset: bool) -> str:
-        """Return an isolated ADK session ID per browser visitor, rotating on new chats."""
-        if reset or visitor_key not in self._sessions:
-            self._sessions[visitor_key] = str(uuid.uuid4())
-        self._sessions.move_to_end(visitor_key)
         while len(self._sessions) > MAX_TRACKED_SESSIONS:
-            self._sessions.popitem(last=False)
-        return self._sessions[visitor_key]
+            old_session_id, _ = self._sessions.popitem(last=False)
+            await self._delete_adk_session(old_session_id)
 
-    async def chat(
-        self,
-        message: Any,
-        history: list[dict[str, Any]],
-        request: gr.Request | None = None,
-    ) -> str:
-        """Send a visitor message to the ADK Digital Twin agent and return its reply."""
-        visitor_key = (
-            request.session_hash if request is not None and request.session_hash else "default"
-        )
-        has_user_turn = any(
-            isinstance(entry, dict) and entry.get("role") == "user" for entry in history
-        )
-        session_id = self._get_or_reset_session(visitor_key, reset=not has_user_turn)
+        return session_id, self._sessions[session_id]
 
+    async def reset_session(self, old_session_id: str | None) -> str:
+        if old_session_id and old_session_id in self._sessions:
+            self._sessions.pop(old_session_id, None)
+            await self._delete_adk_session(old_session_id)
+        new_session_id, _ = await self._get_session(None)
+        return new_session_id
+
+    async def chat(self, message: str, session_id: str | None = None) -> tuple[str, str]:
+        cleaned = message.strip()
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+        active_session_id, lock = await self._get_session(session_id)
         user_content = genai_types.Content(
             role="user",
-            parts=[genai_types.Part.from_text(text=self._extract_text(message))],
+            parts=[genai_types.Part.from_text(text=cleaned)],
         )
 
         final_reply = ""
-        async for event in self.runner.run_async(
-            user_id=visitor_key,
-            session_id=session_id,
-            new_message=user_content,
-        ):
-            if event.is_final_response() and event.content and event.content.parts:
-                text_parts = [part.text for part in event.content.parts if part.text]
-                if text_parts:
-                    final_reply = "\n".join(text_parts)
+        async with lock:
+            async for event in self.runner.run_async(
+                user_id=active_session_id,
+                session_id=active_session_id,
+                new_message=user_content,
+            ):
+                if event.is_final_response() and event.content and event.content.parts:
+                    text_parts = [part.text for part in event.content.parts if part.text]
+                    if text_parts:
+                        final_reply = "\n".join(text_parts)
 
-        return final_reply
+        return final_reply, active_session_id
 
-    def create_interface(self) -> gr.ChatInterface:
-        """Build the Gradio ChatInterface with an initial welcome message."""
-        chatbot = gr.Chatbot(value=self._initial_messages())
-        return gr.ChatInterface(
-            fn=self.chat,
-            chatbot=chatbot,
-            title="Digital Twin — Grégoire Bärtschi",
-            description="Ask me about my career, background, skills, and achievements.",
-        )
 
-    def launch(self) -> None:
-        """Launch the Gradio web server configured for local dev or Render hosting."""
-        on_render = is_render_environment()
-        server_name = os.getenv("GRADIO_SERVER_NAME", "0.0.0.0")
-        server_port = int(
-            os.getenv("PORT") or os.getenv("GRADIO_SERVER_PORT") or str(DEFAULT_LOCAL_PORT)
-        )
-        open_browser = not on_render and os.getenv("OPEN_BROWSER", "true").lower() == "true"
+def create_app() -> FastAPI:
+    """Create and configure the FastAPI application."""
+    chat_service = DigitalTwinChatService()
+    index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
 
-        self.create_interface().launch(
-            server_name=server_name,
-            server_port=server_port,
-            inbrowser=open_browser,
-            show_error=not on_render,
-            ssr_mode=False,
-        )
+    fastapi_app = FastAPI(title=APP_TITLE, docs_url=None, redoc_url=None)
+
+    @fastapi_app.get("/", response_class=HTMLResponse)
+    async def index() -> HTMLResponse:
+        return HTMLResponse(content=index_html)
+
+    @fastapi_app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @fastapi_app.get("/api/config")
+    async def config() -> dict[str, str]:
+        return {
+            "title": APP_TITLE,
+            "description": APP_DESCRIPTION,
+            "welcome_message": WELCOME_MESSAGE,
+        }
+
+    @fastapi_app.post("/api/chat", response_model=ChatResponse)
+    async def chat(payload: ChatRequest) -> ChatResponse:
+        try:
+            reply, session_id = await chat_service.chat(payload.message, payload.session_id)
+            return ChatResponse(reply=reply, session_id=session_id)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("Error while handling chat message")
+            detail = (
+                "Sorry, something went wrong while generating a response. Please try again."
+                if is_render_environment()
+                else str(exc)
+            )
+            raise HTTPException(status_code=500, detail=detail) from exc
+
+    @fastapi_app.post("/api/session/reset", response_model=ResetSessionResponse)
+    async def reset_session(payload: ResetSessionRequest | None = None) -> ResetSessionResponse:
+        old_id = payload.session_id if payload else None
+        new_id = await chat_service.reset_session(old_id)
+        return ResetSessionResponse(session_id=new_id, welcome_message=WELCOME_MESSAGE)
+
+    return fastapi_app
+
+
+app = create_app()
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    DigitalTwinChatApp().launch()
+    on_render = is_render_environment()
+    host = os.getenv("HOST", "0.0.0.0")
+    port = int(os.getenv("PORT") or str(DEFAULT_LOCAL_PORT))
+    open_browser = not on_render and os.getenv("OPEN_BROWSER", "true").lower() == "true"
+
+    if open_browser:
+        threading.Timer(1.0, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
+
+    uvicorn.run(app, host=host, port=port, log_level="info")
 
 
 if __name__ == "__main__":

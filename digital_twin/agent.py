@@ -8,7 +8,6 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from google.adk.agents import Agent
-from google.adk.models.lite_llm import LiteLlm
 from google.adk.tools.mcp_tool import McpToolset, StreamableHTTPConnectionParams
 from pypdf import PdfReader
 
@@ -16,7 +15,6 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-DEFAULT_OPENAI_MODEL = "gpt-5.4-mini"
 REACTIVE_RESUME_FACT_TOOLS = ["api_career_facts"]
 WELCOME_MESSAGE = """\
 Hello! 👋
@@ -61,29 +59,9 @@ def get_contact_info() -> dict[str, str]:
     return contact
 
 
-def resolve_model() -> str | LiteLlm:
-    """Select the LLM for the ADK agent based on configured environment variables.
-
-    Supports native Gemini models (via GOOGLE_API_KEY / GEMINI_API_KEY) as well as
-    OpenAI or other providers through LiteLLM (via OPENAI_API_KEY / AGENT_MODEL).
-    """
-    explicit_model = os.getenv("AGENT_MODEL", "").strip()
-    if explicit_model:
-        if explicit_model.startswith("gemini") and "/" not in explicit_model:
-            return explicit_model
-        if "/" in explicit_model:
-            return LiteLlm(model=explicit_model)
-        return LiteLlm(model=f"openai/{explicit_model}")
-
-    if os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"):
-        return DEFAULT_GEMINI_MODEL
-
-    if os.getenv("OPENAI_API_KEY"):
-        openai_model = os.getenv("OPENAI_MODEL", DEFAULT_OPENAI_MODEL).strip() or DEFAULT_OPENAI_MODEL
-        model_id = openai_model if "/" in openai_model else f"openai/{openai_model}"
-        return LiteLlm(model=model_id)
-
-    return DEFAULT_GEMINI_MODEL
+def resolve_model() -> str:
+    """Select the Google Gemini model for the ADK agent."""
+    return os.getenv("AGENT_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
 
 
 def build_reactive_resume_toolset() -> McpToolset | None:
