@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: digital-twin
+    runtime: python
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.6"
+      # Option A (current default): OpenAI via LiteLLM in Google ADK
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-5.4-mini
+      # Option B: Native Google Gemini (uncomment and set in Render dashboard instead of OpenAI)
+      # - key: GOOGLE_API_KEY
+      #   sync: false
+      # - key: AGENT_MODEL
+      #   value: gemini-2.5-flash
+      # Reactive Resume MCP integration
+      - key: REACTIVE_RESUME_API_KEY
+        sync: false
+      - key: REACTIVE_RESUME_MCP_URL
+        value: https://rxresu.me/mcp
+      # Direct contact details (optional — shared only when a recruiter/visitor asks)
+      - key: CONTACT_EMAIL
+        sync: false
+      - key: CONTACT_PHONE
+        sync: false

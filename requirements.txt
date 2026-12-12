@@ -1,0 +1,6 @@
+google-adk>=2.16.0,<3.0.0
+mcp>=2.0.0,<3.0.0
+litellm>=1.0.0
+gradio>=6.0.0,<7.0.0
+pypdf>=5.0.0
+python-dotenv>=1.0.0
