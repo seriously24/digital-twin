@@ -167,6 +167,46 @@
       border-color: var(--accent);
     }
 
+    .notice-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 20px;
+      font-size: 12.5px;
+      line-height: 1.4;
+      color: var(--text-muted);
+      background: var(--accent-soft);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .notice-banner.hidden {
+      display: none;
+    }
+
+    .notice-text {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .notice-dismiss {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-size: 16px;
+      line-height: 1;
+      padding: 2px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .notice-dismiss:hover {
+      color: var(--text);
+      background: var(--border);
+    }
+
     .messages {
       flex: 1;
       overflow-y: auto;
@@ -294,6 +334,18 @@
       padding: 4px 2px;
     }
 
+    .typing-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .typing-note {
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
     .typing span {
       width: 7px;
       height: 7px;
@@ -413,6 +465,14 @@
       <button type="button" class="reset-btn" id="reset-btn">New chat</button>
     </header>
 
+    <div class="notice-banner" id="notice-banner" role="note">
+      <span class="notice-text">
+        <span aria-hidden="true">⏳</span>
+        <span>Heads up: The first message may take a few extra seconds while the server wakes up and loads the latest career details.</span>
+      </span>
+      <button type="button" class="notice-dismiss" id="notice-dismiss" aria-label="Dismiss notice">×</button>
+    </div>
+
     <section class="messages" id="messages" aria-live="polite"></section>
 
     <div class="suggestions" id="suggestions">
@@ -444,6 +504,8 @@
     const inputEl = document.getElementById("message-input");
     const sendBtn = document.getElementById("send-btn");
     const resetBtn = document.getElementById("reset-btn");
+    const noticeBannerEl = document.getElementById("notice-banner");
+    const noticeDismissBtn = document.getElementById("notice-dismiss");
     const titleEl = document.getElementById("app-title");
     const descEl = document.getElementById("app-description");
 
@@ -539,7 +601,11 @@
       row.className = "message-row assistant";
       const bubble = document.createElement("div");
       bubble.className = "bubble";
-      bubble.innerHTML = '<span class="typing" aria-label="Thinking"><span></span><span></span><span></span></span>';
+      bubble.innerHTML =
+        '<div class="typing-wrap">' +
+          '<span class="typing" aria-label="Thinking"><span></span><span></span><span></span></span>' +
+          '<span class="typing-note"></span>' +
+        '</div>';
       row.appendChild(bubble);
       messagesEl.appendChild(row);
       scrollToBottom();
@@ -568,6 +634,14 @@
       setBusy(true);
 
       const typingRow = appendTypingIndicator();
+      const slowTimer = setTimeout(() => {
+        const noteEl = typingRow.querySelector(".typing-note");
+        if (noteEl) {
+          noteEl.textContent = "Still working — the first reply can take a moment while loading career details…";
+          scrollToBottom();
+        }
+      }, 4000);
+
       try {
         const res = await fetch("/api/chat", {
           method: "POST",
@@ -588,6 +662,7 @@
         typingRow.remove();
         appendMessage("assistant", "Network error. Please check your connection and try again.", true);
       } finally {
+        clearTimeout(slowTimer);
         setBusy(false);
         inputEl.focus();
       }
@@ -649,6 +724,9 @@
     });
 
     resetBtn.addEventListener("click", resetChat);
+    noticeDismissBtn.addEventListener("click", () => {
+      noticeBannerEl.classList.add("hidden");
+    });
 
     suggestionsEl.addEventListener("click", (e) => {
       const chip = e.target.closest(".chip");
