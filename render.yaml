@@ -22,6 +22,9 @@ services:
         sync: false
       - key: REACTIVE_RESUME_MCP_URL
         value: https://rxresu.me/mcp
+      # Name, slug, or ID of the Reactive Resume CV to load live (optional — defaults to primary/latest)
+      - key: REACTIVE_RESUME_CV
+        sync: false
       # Direct contact details (optional — shared only when a recruiter/visitor asks)
       - key: CONTACT_EMAIL
         sync: false

@@ -8,8 +8,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from google.adk.agents import Agent
+from google.adk.agents.readonly_context import ReadonlyContext
 from google.adk.tools.mcp_tool import McpToolset, StreamableHTTPConnectionParams
-from pypdf import PdfReader
+
+from .reactive_resume import (
+    ReactiveResumeCVProvider,
+    get_reactive_resume_connection_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,13 +33,6 @@ I'm here to answer any questions you have about my **career, background, skills,
 def load_summary(path: Path = PROJECT_ROOT / "summary.txt") -> str:
     """Read the personal summary text file."""
     return path.read_text(encoding="utf-8").strip()
-
-
-def load_cv(path: Path = PROJECT_ROOT / "cv.pdf") -> str:
-    """Extract all text from the CV PDF file."""
-    reader = PdfReader(str(path))
-    pages = [text for page in reader.pages if (text := page.extract_text())]
-    return "\n".join(pages).strip()
 
 
 def has_contact_info() -> bool:
@@ -66,26 +64,15 @@ def resolve_model() -> str:
 
 def build_reactive_resume_toolset() -> McpToolset | None:
     """Create the ADK McpToolset connected to Reactive Resume's Streamable HTTP MCP server."""
-    mcp_url = os.getenv("REACTIVE_RESUME_MCP_URL", "").strip()
-    if not mcp_url:
+    conn = get_reactive_resume_connection_config()
+    if conn is None:
         logger.warning(
-            "REACTIVE_RESUME_MCP_URL is not set; starting Digital Twin agent without Reactive Resume MCP tools."
+            "Reactive Resume MCP is not configured (set REACTIVE_RESUME_MCP_URL and "
+            "REACTIVE_RESUME_API_KEY); starting Digital Twin agent without Reactive Resume MCP tools."
         )
         return None
 
-    api_key = os.getenv("REACTIVE_RESUME_API_KEY")
-    bearer_token = os.getenv("REACTIVE_RESUME_BEARER_TOKEN")
-
-    if api_key:
-        headers = {"x-api-key": api_key}
-    elif bearer_token:
-        headers = {"Authorization": f"Bearer {bearer_token}"}
-    else:
-        logger.warning(
-            "REACTIVE_RESUME_API_KEY is not set; starting Digital Twin agent without Reactive Resume MCP tools."
-        )
-        return None
-
+    mcp_url, headers = conn
     return McpToolset(
         connection_params=StreamableHTTPConnectionParams(
             url=mcp_url,
@@ -148,9 +135,9 @@ If asked, explain clearly that you are an AI acting as the digital twin of this 
 
 {contact_guidance}
 
-## CV / Resume
+## CV / Resume (Live from Reactive Resume)
 
-Here is the content of the person's CV:
+Here is the content of the person's up-to-date CV:
 
 {cv}
 
@@ -168,8 +155,8 @@ def create_digital_twin_agent() -> Agent:
     load_dotenv(PROJECT_ROOT / ".env", override=False)
 
     summary = load_summary()
-    cv = load_cv()
     mcp_toolset = build_reactive_resume_toolset()
+    cv_provider = ReactiveResumeCVProvider() if mcp_toolset is not None else None
     direct_contact_enabled = has_contact_info()
 
     tools: list[object] = []
@@ -178,20 +165,28 @@ def create_digital_twin_agent() -> Agent:
     if direct_contact_enabled:
         tools.append(get_contact_info)
 
+    async def provide_instruction(_ctx: ReadonlyContext) -> str:
+        cv = (
+            await cv_provider.get_cv_markdown()
+            if cv_provider is not None
+            else "No Reactive Resume MCP connection is configured to load the CV."
+        )
+        return build_instruction(
+            summary=summary,
+            cv=cv,
+            has_reactive_resume_mcp=mcp_toolset is not None,
+            has_direct_contact=direct_contact_enabled,
+        )
+
     return Agent(
         name="digital_twin",
         model=resolve_model(),
         description=(
             "A digital twin representing the website owner and answering questions about "
-            "their career, skills, experience, and achievements using CV data and "
-            "live Reactive Resume facts."
+            "their career, skills, experience, and achievements using their live Reactive "
+            "Resume CV and career facts."
         ),
-        instruction=build_instruction(
-            summary=summary,
-            cv=cv,
-            has_reactive_resume_mcp=mcp_toolset is not None,
-            has_direct_contact=direct_contact_enabled,
-        ),
+        instruction=provide_instruction,
         tools=tools,
     )
 
