@@ -21,3 +21,5 @@ build/
 Thumbs.db
 .vscode/
 .idea/
+
+gha-creds-*.json

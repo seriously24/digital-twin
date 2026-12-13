@@ -14,6 +14,7 @@
 *.key
 credentials.json
 *service-account*.json
+gha-creds-*.json
 
 # Python bytecode, virtual environments & tooling caches
 __pycache__/
@@ -42,3 +43,6 @@ render.yaml
 .DS_Store
 Thumbs.db
 *.log
+
+# Github Actions
+.github/
